@@ -48,30 +48,37 @@ using System.Threading;
 
 namespace EIDLib
 {
-    public class ReadData : IDisposable
+    
+    public sealed class ReadData// : IDisposable
     {
-        private static SemaphoreSlim _asyncLocker = new SemaphoreSlim(1, 1);
+        private static readonly Lazy<ReadData> _instance = new Lazy<ReadData>(() => new ReadData());
+        /// <summary>
+        /// Get ReadData instance
+        /// </summary>
+        public static ReadData Instance => _instance.Value;
+        
+        public static SemaphoreSlim _asyncLocker = new SemaphoreSlim(1, 1);
         /// <summary>
         /// If card is plugged (Used by Detection event)
         /// /!\ if you modify that /!\
         /// </summary>
         public bool IsRead = false;
         private Thread _pollingThread;
-        private bool _isDisposed = false;
 
         public delegate void Detection(string output, bool IsPlugged);
         /// <summary>
         /// Detect if identity card is plugged or no
         /// </summary>
         public event Detection Detect;
-        private Module m = null;
+        public static Module module = null;
         private String mFileName;
 
         /// <summary>
         /// Default constructor. Will instantiate the beidpkcs11.dll pkcs11 module
         /// </summary>
-        public ReadData()
+        private ReadData()
         {
+            
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
                 mFileName = @"beidpkcs11.dll";
@@ -122,13 +129,13 @@ namespace EIDLib
 
             try
             {
-                if (m == null)
+                if (module == null)
                 {
-                    m = Module.GetInstance(mFileName);
+                    module = Module.GetInstance(mFileName);
                 }
 
                 // On demande juste au pilote si un lecteur contient un token
-                Slot[] slots = m.GetSlotList(true);
+                Slot[] slots = module.GetSlotList(true);
                 return (slots != null && slots.Length > 0);
             }
             catch
@@ -146,9 +153,9 @@ namespace EIDLib
         {
             try
             {
-                if (m == null)
+                if (module == null)
                 {
-                    m = Module.GetInstance(mFileName);
+                    module = Module.GetInstance(mFileName);
                 }
             }
             catch (Exception e)
@@ -156,7 +163,7 @@ namespace EIDLib
                 Console.WriteLine(e.Message);
             }
 
-            while (!_isDisposed)
+            while (true)
             {
                 if (Detect != null)
                 {
@@ -165,14 +172,33 @@ namespace EIDLib
                     {
                         try
                         {
-                            m.WaitForSlotEvent(
+                            module.WaitForSlotEvent(
                                 false); // Bloque ici tant qu'on a pas un évennement du lecteur de carte (insertion ou retrait)
+
+                        }
+                        catch (TokenException e)
+                        {
+                            if (e.ErrorCode == CKR.FUNCTION_NOT_SUPPORTED)
+                            {
+                                Thread.Sleep(200); // Si FUNCTION_NOT_SUPPORTED => On patiente 200 ms pour checker
+                            }
+                            else
+                            {
+                                Console.WriteLine(e.Message);
+                                Thread.Sleep(2000);
+                                continue;
+                            }
 
                         }
                         catch (Exception e)
                         {
-                            Thread.Sleep(200); // Si FUNCTION_NOT_SUPPORTED => On patiente 200 ms pour checker
+                            Console.WriteLine(e.Message);
+                            Thread.Sleep(2000);
+                            continue;
                         }
+                        
+                        if (Detect == null) // C'est qu'on ne veut plus de détection
+                            continue;
                         
                         if (IsRead)
                         {
@@ -198,30 +224,14 @@ namespace EIDLib
                     catch (Exception e)
                     {
                         Console.WriteLine($"Erreur {e?.Message}");
+                        
+                        Thread.Sleep(2000);
                     }
                 }
 
             }
         }
-
-        public void Dispose()
-        {
-            try
-            {
-                m?.Dispose();
-                
-                Thread.Sleep(200);
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine(e);
-            }
-            finally
-            {
-                m = null;
-                _isDisposed = true;
-            }
-        }
+        
 
         /// <summary>
         /// Name of native library (beidpkcs11)
@@ -239,9 +249,9 @@ namespace EIDLib
         public string GetSlotDescription()
         {
             String slotID;
-            if (m == null)
+            if (module == null)
             {
-                m = Module.GetInstance(mFileName);
+                module = Module.GetInstance(mFileName);
             }
             //initialization now occurs within the getinstance function
             //m.Initialize();
@@ -249,7 +259,7 @@ namespace EIDLib
             {
                 // Look for slots (cardreaders)
                 // GetSlotList(false) will return all cardreaders
-                Slot[] slots = m.GetSlotList(false);
+                Slot[] slots = module.GetSlotList(false);
                 if (slots.Length == 0)
                     slotID = "";
                 else
@@ -288,9 +298,9 @@ namespace EIDLib
         public string GetTokenInfoLabel()
         {
             String tokenInfoLabel;
-            if (m == null)
+            if (module == null)
             {
-                m = Module.GetInstance(mFileName);
+                module = Module.GetInstance(mFileName);
             }
             //m.Initialize();
             try
@@ -298,7 +308,7 @@ namespace EIDLib
                 // Look for slots (cardreaders)
                 // GetSlotList(true) will return only the cardreaders with a 
                 // token (smart card)
-                tokenInfoLabel = m.GetSlotList(true)[0].Token.TokenInfo.Label.Trim();
+                tokenInfoLabel = module.GetSlotList(true)[0].Token.TokenInfo.Label.Trim();
             }
             finally
             {
@@ -780,9 +790,9 @@ namespace EIDLib
 
             try
             {
-                if (m == null) m = Module.GetInstance(mFileName);
+                if (module == null) module = Module.GetInstance(mFileName);
 
-                Slot[] slotlist = m.GetSlotList(true);
+                Slot[] slotlist = module.GetSlotList(true);
                 if (slotlist.Length > 0)
                 {
                     Slot slot = slotlist[0];
@@ -840,101 +850,6 @@ namespace EIDLib
             }
             return value;
         }
-        //public string GetData(String label)
-        //{
-        //    ByteArrayAttribute classAttribute = new ByteArrayAttribute(CKA.CLASS);
-        //    ByteArrayAttribute labelAttribute = new ByteArrayAttribute(CKA.LABEL);
-        //    P11Object[] foundObjects = null;
-        //    String value = "";
-
-        //    _asyncLocker.Wait();
-
-        //    if (m == null)
-        //    {
-        //        m = Module.GetInstance(mFileName);
-        //    }
-        //    // pkcs11 module init
-        //    //m.Initialize();
-
-        //    try
-        //    {
-        //        // Get the first slot (cardreader) with a token
-        //        Slot[] slotlist = m.GetSlotList(true);
-        //        if (slotlist.Length > 0)
-        //        {
-        //            Slot slot = slotlist[0];
-
-        //            //Session session = slot.Token.OpenSession(true);
-        //            Session session = CreateSession(slot);
-        //            if (session != null)
-        //            {
-
-        //                try
-        //                {
-        //                    // Search for objects
-        //                    // First, define a search template 
-
-        //                    // "The label attribute of the objects should equal ..."
-
-        //                    classAttribute.Value = BitConverter.GetBytes((U_INT)CKO.DATA);
-
-        //                    labelAttribute.Value = Encoding.UTF8.GetBytes(label);
-
-        //                    // Pour le garbage collector
-        //                    P11Attribute[] searchTemplate = new P11Attribute[] { classAttribute, labelAttribute };
-
-        //                    session.FindObjectsInit(searchTemplate);
-
-        //                    foundObjects = session.FindObjects(50);
-        //                    int counter = foundObjects.Length;
-        //                    Data data;
-        //                    while (counter > 0)
-        //                    {
-        //                        //foundObjects[counter-1].ReadAttributes(session);
-        //                        //public static BooleanAttribute ReadAttribute(Session session, U_INT hObj, BooleanAttribute attr)
-        //                        data = foundObjects[counter - 1] as Data;
-        //                        label = data.Label.ToString();
-        //                        if (label != null)
-        //                            Console.WriteLine(label);
-        //                        if (data.Value.Value != null)
-        //                        {
-        //                            value = Encoding.UTF8.GetString(data.Value.Value);
-        //                            //Console.WriteLine(value);
-        //                        }
-        //                        counter--;
-        //                    }
-        //                    session.FindObjectsFinal();
-        //                    //session.Dispose();
-
-        //                    // On rappelle au GB Collector qu'ils doivent rester en vie car ils sont en cours d'utilisation
-        //                    GC.KeepAlive(searchTemplate);
-        //                    GC.KeepAlive(classAttribute);
-        //                    GC.KeepAlive(labelAttribute);
-        //                }
-        //                finally
-        //                {
-        //                    session?.Dispose();
-        //                }
-        //            }
-        //        }
-        //        else
-        //        {
-        //            Console.WriteLine("No card found\n");
-        //            throw new Exception("No card found");
-        //        }
-        //    }
-        //    finally
-        //    {
-        //        // pkcs11 finalize
-        //        //m.Dispose();//m.Finalize_();
-        //        //m = null;
-
-        //        _asyncLocker.Release();
-        //    }
-        //    return value;
-        //}
-
-
 
         public void GetAndTestIdFile()
         {
@@ -959,6 +874,7 @@ namespace EIDLib
             //byte[] certificateRRN = null;
             //Assert.isFalse(integrityTest.Verify(idFile, idSignatureFile, certificateRRN));
         }
+        
         /// <summary>
         /// Return ID data file contents
         /// </summary>
@@ -1021,9 +937,9 @@ namespace EIDLib
 
             try
             {
-                if (m == null) m = Module.GetInstance(mFileName);
+                if (module == null) module = Module.GetInstance(mFileName);
 
-                Slot[] slotlist = m.GetSlotList(true);
+                Slot[] slotlist = module.GetSlotList(true);
                 if (slotlist.Length > 0)
                 {
                     Slot slot = slotlist[0];
@@ -1070,64 +986,8 @@ namespace EIDLib
             }
             return value;
         }
-        //private byte[] GetFile(String Filename)
-        //{
-        //    byte[] value = null;
-        //    // pkcs11 module init
-        //    if (m == null)
-        //    {
-        //        m = Module.GetInstance(mFileName);
-        //    }
-        //    //m.Initialize();
-        //    try
-        //    {
-        //        // Get the first slot (cardreader) with a token
-        //        Slot[] slotlist = m.GetSlotList(true);
-
-        //        if (slotlist == null)
-        //        {
-        //            Console.WriteLine("No card reader found");
-        //            throw new Exception("No card reader found");
-        //        }
-
-        //        if (slotlist.Length > 0)
-        //        {
-        //            Slot slot = slotlist[0];
-        //            Session session = slot.Token.OpenSession(true);
-
-        //            // Search for objects
-        //            // First, define a search template 
-
-        //            // "The label attribute of the objects should equal ..."                
-        //            ByteArrayAttribute fileLabel = new ByteArrayAttribute(CKA.LABEL);
-        //            fileLabel.Value = System.Text.Encoding.UTF8.GetBytes(Filename);
-        //            ByteArrayAttribute fileData = new ByteArrayAttribute(CKA.CLASS);
-        //            fileData.Value = BitConverter.GetBytes((U_INT)Net.Sf.Pkcs11.Wrapper.CKO.DATA);
-        //            session.FindObjectsInit(new P11Attribute[] {
-        //                fileLabel,fileData
-        //            });
-        //            P11Object[] foundObjects = session.FindObjects(1);
-        //            if (foundObjects.Length != 0)
-        //            {
-        //                Data file = foundObjects[0] as Data;
-        //                value = file.Value.Value;
-        //            }
-        //            session.FindObjectsFinal();
-        //        }
-        //        else
-        //        {
-        //            Console.WriteLine("No card found\n");
-        //            throw new Exception("No card found");
-        //        }
-        //    }
-        //    finally
-        //    {
-        //        // pkcs11 finalize
-        //        //m.Dispose();//m.Finalize_();
-        //        //m = null;
-        //    }
-        //    return value;
-        //}
+        
+        
         /// <summary>
         /// Return the "authentication" leaf certificate file
         /// </summary>
@@ -1172,9 +1032,9 @@ namespace EIDLib
 
             try
             {
-                if (m == null) m = Module.GetInstance(mFileName);
+                if (module == null) module = Module.GetInstance(mFileName);
 
-                Slot[] slotlist = m.GetSlotList(true);
+                Slot[] slotlist = module.GetSlotList(true);
                 if (slotlist.Length > 0)
                 {
                     Slot slot = slotlist[0];
@@ -1220,83 +1080,28 @@ namespace EIDLib
             }
             return value;
         }
-        //private byte[] GetCertificateFile(String Certificatename)
-        //{
-        //    // returns Root Certificate on the eid.
-        //    byte[] value = null;
-        //    // pkcs11 module init
-        //    if (m == null)
-        //    {
-        //        m = Module.GetInstance(mFileName);
-        //    }
-        //    //m.Initialize();
-        //    try
-        //    {
-        //        // Get the first slot (cardreader) with a token
-        //        Slot[] slotlist = m.GetSlotList(true);
-
-        //        if (slotlist == null)
-        //        {
-        //            Console.WriteLine("No card reader found");
-        //            throw new Exception("No card reader found");
-        //        }
-
-
-        //        if (slotlist.Length > 0)
-        //        {
-        //            Slot slot = slotlist[0];
-        //            Session session = slot.Token.OpenSession(true);
-        //            // Search for objects
-        //            // First, define a search template 
-
-        //            // "The label attribute of the objects should equal ..."      
-        //            ByteArrayAttribute fileLabel = new ByteArrayAttribute(CKA.LABEL);
-        //            ObjectClassAttribute certificateAttribute = new ObjectClassAttribute(CKO.CERTIFICATE);
-        //            fileLabel.Value = System.Text.Encoding.UTF8.GetBytes(Certificatename);
-        //            session.FindObjectsInit(new P11Attribute[] {
-        //                certificateAttribute,
-        //                fileLabel
-        //            });
-        //            P11Object[] foundObjects = session.FindObjects(1);
-        //            if (foundObjects.Length != 0)
-        //            {
-        //                X509PublicKeyCertificate cert = foundObjects[0] as X509PublicKeyCertificate;
-        //                value = cert.Value.Value;
-        //            }
-        //            session.FindObjectsFinal();
-        //        }
-        //        else
-        //        {
-        //            Console.WriteLine("No card found\n");
-        //            throw new Exception("No card found");
-        //        }
-        //    }
-        //    finally
-        //    {
-        //        // pkcs11 finalize
-        //        //m.Dispose();//m.Finalize_();
-        //        //m = null;
-        //    }
-        //    return value;
-
-        //}
+        
+        
         /// <summary>
         /// Returns a list of PKCS11 labels of the certificate on the card
         /// </summary>
         /// <returns>List of labels of certificate objects</returns>
         public List<string> GetCertificateLabels()
         {
+            
+            _asyncLocker.Wait();
+            
             // pkcs11 module init
-            if (m == null)
+            if (module == null)
             {
-                m = Module.GetInstance(mFileName);
+                module = Module.GetInstance(mFileName);
             }
             //m.Initialize();
             List<string> labels = new List<string>();
             try
             {
                 // Get the first slot (cardreader) with a token
-                Slot[] slotlist = m.GetSlotList(true);
+                Slot[] slotlist = module.GetSlotList(true);
 
                 if (slotlist == null)
                 {
@@ -1335,6 +1140,7 @@ namespace EIDLib
             }
             finally
             {
+                _asyncLocker.Release();
                 // pkcs11 finalize
                 //m.Dispose();//m.Finalize_();
                 //m = null;
@@ -1349,16 +1155,18 @@ namespace EIDLib
         /// <returns>ECPublicKey object of the public key found</returns>
         public ECPublicKey GetPublicKey(String PubKeyName)
         {
+            _asyncLocker.Wait();
+            
             ECPublicKey eCPublicKey = null;
             // pkcs11 module init
-            if (m == null)
+            if (module == null)
             {
-                m = Module.GetInstance(mFileName);
+                module = Module.GetInstance(mFileName);
             }
             try
             {
                 // Get the first slot (cardreader) with a token
-                Slot[] slotlist = m.GetSlotList(true);
+                Slot[] slotlist = module.GetSlotList(true);
 
                 if (slotlist == null)
                 {
@@ -1400,6 +1208,7 @@ namespace EIDLib
             }
             finally
             {
+                _asyncLocker.Release();
                 // pkcs11 finalize
                 //m.Dispose();//m.Finalize_();
                 //m = null;
